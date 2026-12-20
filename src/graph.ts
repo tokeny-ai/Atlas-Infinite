@@ -1,3 +1,4 @@
+import type { Report } from './evidence'
 export type Point = { x: number; y: number }
 export type Topic = { title: string; en?: string; photo?: string; rel?: string; hint?: string }
 export type Inquiry = { angle: string; ask: string }
@@ -10,6 +11,7 @@ export type Page = Topic & {
   sections: string[][]
   related: Topic[]
   questions?: Inquiry[]
+  research?: Report
   source?: { name: string; url: string }
 }
 export type Node = Topic & {

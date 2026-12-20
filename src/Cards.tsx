@@ -14,6 +14,7 @@ import {
   Check,
 } from 'lucide-react'
 import type { Board, Lens, Node, Point, Topic } from './graph'
+import { reportLabel } from './evidence'
 import { other, active, sizes, key } from './graph'
 
 type Ref = { photo?: string; url: string; name: string; title?: string }
@@ -179,6 +180,14 @@ export function Cover({
         <span className="category">
           <i />
           {page.category || '知识条目'}
+          {page.research && (
+            <span
+              className="source-count"
+              data-alert={page.research.checks.some((c) => c.status === 'conflict') || undefined}
+            >
+              {reportLabel(page.research)}
+            </span>
+          )}
         </span>
         {question && (
           <div className="answer-context">

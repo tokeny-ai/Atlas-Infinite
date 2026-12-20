@@ -1,6 +1,10 @@
 import { sample, sampleAnswer } from './catalog.mjs'
 import { photos } from './photo-search.mjs'
-import { jsonrepair } from 'jsonrepair'
+import { generate } from './model.mjs'
+export { parseModelResult } from './model.mjs'
+import { searchable } from './sources.mjs'
+export { searchable } from './sources.mjs'
+import { research, guidance, verify, overviewUnits, evidenceInput, checkReport } from './research.mjs'
 
 const text = (x, n = 100) => (typeof x === 'string' ? x.trim().slice(0, n) : '')
 const pairs = (xs, n) =>
@@ -11,23 +15,25 @@ const pairs = (xs, n) =>
         .filter(([a, b]) => a && b)
     : []
 const wikiCache = new Map()
-export async function wikiJSON(lang, path, ms = 5500) {
+export async function wikiJSON(lang, path, ms = 2200, signal) {
   const r = await fetch('https://' + lang + '.wikipedia.org/' + path, {
     headers: {
       'User-Agent': 'Atlas-Infinite/0.1 (https://github.com/tokeny-ai)',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7',
     },
-    signal: AbortSignal.timeout(ms),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms),
     redirect: 'error',
   })
   if (!r.ok) throw Error('Wiki ' + r.status)
   return r.json()
 }
 const picture = (url) => (/^https:\/\/(?:upload|thumb)\.wikimedia\.org\//.test(url || '') ? url : undefined)
-async function page(lang, term) {
+async function page(lang, term, signal) {
   const x = await wikiJSON(
     lang,
-    'api/rest_v1/page/summary/' + encodeURIComponent(term.trim().replaceAll(' ', '_'))
+    'api/rest_v1/page/summary/' + encodeURIComponent(term.trim().replaceAll(' ', '_')),
+    1900,
+    signal
   )
   if (!x.title || x.type === 'disambiguation') throw Error('No match')
   const original = picture(x.originalimage?.source)
@@ -40,7 +46,9 @@ async function page(lang, term) {
     extract: text(x.extract, 1000),
   }
 }
-export const searchable = (s) => s && !/(?:sk-|密码|地址|电话|邮箱|[\d]{7}|@|https?:)/i.test(s)
+export function wikiSource(title, signal) {
+  return page('zh', title, signal)
+}
 export function reference(title, en) {
   if (!searchable(title) || (en && !searchable(en))) return Promise.resolve(null)
   const key = title + '|' + en
@@ -58,16 +66,16 @@ export function reference(title, en) {
   })
   return job
 }
-export async function images(title, hint) {
+export async function images(title, hint, hybrid = false) {
   if (!searchable(title) || !searchable(hint || title)) return []
   const term = hint || title
-  const data = await photos(term)
+  const data = await photos(term, hybrid)
   const matches = data
     .filter((i) => i.title.includes(title) || i.title.includes(term.replaceAll(' ', '')))
     .filter((i) => !/(广告|公告|盘点|招聘|版权|copyright\.|专题培训|招募)/i.test(i.title + ' ' + i.url))
     .slice(0, 4)
     .map((i) => ({ title: i.title, url: i.url, source: i.source }))
-  return matches.length || term === title ? matches : images(title, '')
+  return matches.length || term === title ? matches : images(title, '', hybrid)
 }
 
 // A question is local to the subject it came from. It is not a lookup term for an image or article.
@@ -127,64 +135,6 @@ hint 是中文图片检索词，用能唯一识别主体的实体名，必要时
 ${questionsPrompt}
 {"title":"主题","en":"English article title","category":"学科 · 分类","summary":"简述或回答","hint":"图像检索词","say":"口语讲解","facts":[["短指标","不超过10字的值"]],"related":[{"title":"关联实体","en":"Wikipedia page title","rel":"2至5字关系","hint":"图像检索词"}],"questions":[["角度","具体问题？"]],"sections":[["小标题","具体段落"]]}`
 
-export function parseModelResult(raw) {
-  try {
-    return JSON.parse(raw)
-  } catch (error) {
-    // A quoting or comma mistake is recoverable. Never finish a truncated answer by guessing.
-    if (!raw.trimEnd().endsWith('}')) throw error
-    return JSON.parse(jsonrepair(raw))
-  }
-}
-
-export async function generate(config, input, signal, system = prompt, onText, budget) {
-  const {
-    MODEL_API_KEY: key,
-    MODEL_BASE_URL: base = 'https://api.deepseek.com',
-    MODEL_ID: model = 'deepseek-flash',
-  } = config
-  const r = await fetch(base.replace(/\/$/, '') + '/chat/completions', {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(44000)]),
-    method: 'POST',
-    redirect: 'error',
-    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      stream: true,
-      temperature: 0.45,
-      max_tokens: budget ?? (onText ? 4200 : system === prompt ? 2800 : 700),
-      ...(new URL(base).hostname === 'api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}),
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: JSON.stringify(input) },
-      ],
-      response_format: { type: 'json_object' },
-    }),
-  })
-  if (!r.ok) {
-    await r.body?.cancel()
-    throw Error('model ' + r.status)
-  }
-  let raw = '',
-    buf = '',
-    last = 0
-  const decoder = new TextDecoder()
-  for await (const chunk of r.body) {
-    const lines = (buf + decoder.decode(chunk, { stream: true })).split('\n')
-    buf = lines.pop()
-    for (const line of lines) {
-      const value = line.startsWith('data:') ? line.slice(5).trim() : ''
-      if (!value || value === '[DONE]') continue
-      raw += JSON.parse(value).choices?.[0]?.delta?.content || ''
-    }
-    if (onText && Date.now() - last > 180) {
-      onText(raw)
-      last = Date.now()
-    }
-  }
-  return parseModelResult(raw)
-}
-
 // Only used on demand for saved pages that predate the question field.
 export async function questionsFor(config, body, signal) {
   const title = text(body.title)
@@ -227,13 +177,24 @@ async function fallback(query) {
     })),
   }
 }
-export async function explore(config, body, send, signal) {
+export async function explore(config, body, send, signal, guard) {
   const query = text(body?.query, 240)
   if (!query) throw Error('Empty question')
   const angle = text(body.angle, 6)
   const local = !angle && sample(query)
   if (local) return send({ kind: 'done', node: local })
   let node
+  const result = await research(
+    config,
+    {
+      request: query,
+      subject: angle ? text(body.current?.title, 60) : '',
+      context: !body.en ? text(body.current?.title, 60) : '',
+    },
+    signal,
+    wikiSource,
+    guard
+  )
   if (config.MODEL_API_KEY) {
     const current = body.current
     const input = {
@@ -255,15 +216,20 @@ export async function explore(config, body, send, signal) {
       trail: Array.isArray(body.trail) ? body.trail.slice(-6).map((t) => text(t, 30)) : [],
     }
     try {
-      if (!angle && query.length <= 24 && !/[?？]/.test(query) && searchable(query)) {
-        const ref = await Promise.race([
-          reference(query, text(body.en, 90)),
-          new Promise((r) => setTimeout(r, 520)),
-        ])
-        if (ref?.extract) input.context = ref.extract
-      }
-      node = normalize(await generate(config, input, signal))
+      node = normalize(
+        await generate(
+          config,
+          { ...input, ...evidenceInput(result) },
+          signal,
+          prompt + '\n' + guidance,
+          undefined,
+          2800
+        )
+      )
       node.questions = node.questions.filter(({ ask }) => ask !== query)
+      node.research = await verify(config, result, node.title, overviewUnits(node), signal)
+      if (node.research.checks.some((c) => c.status === 'conflict'))
+        node.say = '这条介绍里有些说法与检索到的资料不一致。可以在详解里对照原文。'
     } catch (err) {
       if (signal.aborted) return
       console.warn('生成失败', String(err.message).match(/^model \d+$/)?.[0] || err.name)
@@ -271,6 +237,22 @@ export async function explore(config, body, send, signal) {
   }
   if (!node && angle) node = sampleAnswer(body.current?.title, query)
   if (!node && angle) return send({ kind: 'error', message: '暂时无法回答这个追问，请稍后重试。' })
-  if (!node) node = await fallback(query)
+  if (!node && result.docs.length) {
+    const first = result.docs[0]
+    node = {
+      title: query.slice(0, 28),
+      category: '联网检索 · 资料摘录',
+      en: '',
+      summary: first.body.slice(0, 75) + '…',
+      say: '暂时无法生成介绍，找到了相关资料，可在详解里查看原文。',
+      source: { url: first.url, name: first.title },
+      sections: [['资料摘录', first.body.slice(0, 120)]],
+      related: [],
+      facts: [],
+      research: checkReport(result, {}),
+    }
+  }
+  if (!node && config.hybrid && searchable(query)) node = await fallback(query)
+  if (!node) return send({ kind: 'error', message: '暂时没有找到可靠的资料。' })
   send({ kind: 'done', node })
 }

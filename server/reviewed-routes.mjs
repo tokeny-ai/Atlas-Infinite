@@ -1,6 +1,7 @@
 import { sample, sampleAnswer } from './catalog.mjs'
 import { dossier } from './dossier.mjs'
-import { explore, questionsFor, reference, images } from './knowledge.mjs'
+import { explore, questionsFor, reference, images, wikiSource } from './knowledge.mjs'
+import { research, verify, overviewUnits } from './research.mjs'
 import { ReviewError } from './moderation.mjs'
 
 function filename(url) {
@@ -13,11 +14,11 @@ function filename(url) {
 }
 const mediaText = (m) => ({ caption: m.caption, label: m.label, file: filename(m.url) })
 
-export async function thumbnail(guard, path, topic, signal) {
+export async function thumbnail(guard, path, topic, signal, config = {}) {
   await guard.topic(topic, signal)
   const { title, en, hint } = topic
   if (path === '/api/illustrations') {
-    const results = await images(title, hint)
+    const results = await images(title, hint, config.hybrid)
     const hidden = await guard.check(
       null,
       results.map((i) => ({ title: i.title, file: filename(i.url) })),
@@ -25,6 +26,7 @@ export async function thumbnail(guard, path, topic, signal) {
     )
     return results.filter((_, i) => !hidden.has(i)).map(({ url, source }) => ({ url, source }))
   }
+  if (!config.hybrid) return null
   const ref = await reference(title, en)
   if (!ref) return null
   // The client only needs the thumbnail and credit, never a raw, unreviewed encyclopedia extract.
@@ -40,6 +42,32 @@ export async function questions(config, guard, body, signal) {
   const safe = await guard.list(raw, signal)
   if (raw.length && !safe.length) throw new ReviewError(true)
   return safe
+}
+
+// Recheck the visible card as-is, including cards saved before sources were available.
+export async function recheck(config, guard, body, signal) {
+  const text = (s, n) => (typeof s === 'string' ? s.trim().slice(0, n) : '')
+  const title = text(body.title, 80)
+  const question = text(body.question, 240)
+  const fields = {
+    summary: text(body.summary, 280),
+    say: text(body.say, 180),
+    facts: Array.isArray(body.facts)
+      ? body.facts.slice(0, 3).map((pair) => [text(pair?.[0], 18), text(pair?.[1], 38)])
+      : [],
+  }
+  if (!title || !fields.summary) throw Error('Missing article')
+  await guard.check({ title, question, ...fields }, [], signal)
+  const result = await research(
+    config,
+    { subject: title, request: question === title ? '' : question, fresh: true },
+    signal,
+    wikiSource,
+    guard
+  )
+  const report = await verify(config, result, title, overviewUnits(fields), signal)
+  await guard.check({ title, report }, [], signal)
+  return report
 }
 
 export async function reviewedFeature(guard, events, signal) {
@@ -97,7 +125,8 @@ export async function reviewedStream(
     (e) => {
       if (['done', 'story', 'gallery', 'clips', 'end'].includes(e.kind)) events.push(e)
     },
-    signal
+    signal,
+    guard
   )
   signal.throwIfAborted()
   if (!isPage) return reviewedFeature(guard, events, signal)

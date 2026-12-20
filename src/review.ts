@@ -119,7 +119,7 @@ export function displayBoard(raw: Board, policy: string): Board {
 export function keepOriginals(b: Board, raw: Board): Board {
   if (!raw.review?.hidden.length) return b
   const nodes = { ...b.nodes }
-  // Pages are immutable except for adding questions to older articles.
+  // Keep masked content intact when updating a visible page's questions or source report.
   for (const n of Object.values(nodes)) {
     const original = raw.nodes[n.id]?.page
     if (!original || !n.page || n.page === original || n.restricted) continue
@@ -127,7 +127,13 @@ export function keepOriginals(b: Board, raw: Board): Board {
       original.questions?.length || !n.page.questions?.length
         ? original
         : { ...original, questions: n.page.questions }
-    nodes[n.id] = { ...n, page }
+    nodes[n.id] = {
+      ...n,
+      page:
+        n.page.research && n.page.research !== original.research
+          ? { ...page, research: n.page.research }
+          : page,
+    }
   }
   for (const id of raw.review.hidden) nodes[id] = raw.nodes[id]
   return { ...b, nodes, name: raw.name, edges: [...raw.edges, ...b.edges.slice(raw.edges.length)] }

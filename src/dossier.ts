@@ -1,9 +1,19 @@
 import { useEffect, useState } from 'react'
 import type { Node } from './graph'
+import type { Report } from './evidence'
 import { requireReview, ReviewNotice } from './review'
 
-export type Media = { url: string; source: string; caption: string; label?: string; poster?: string }
+export type Media = {
+  url: string
+  source: string
+  caption: string
+  label?: string
+  poster?: string
+  platform?: string
+}
 export type Story = {
+  research?: Report
+  revisions?: Report[]
   eventIds?: number[]
   changed?: string[]
   previous?: string[]

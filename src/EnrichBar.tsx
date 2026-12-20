@@ -55,7 +55,7 @@ export function EnrichBar({ page, story, images, reader, revise, reveal }: Props
             body: c.body,
             image: c.picture === undefined ? 0 : c.picture + 1,
           })),
-          photos: images.map((m) => (m.caption.startsWith('网络配图') ? '' : m.caption)),
+          photos: images.map((m) => m.caption),
         }),
       })
       await requireReview(res)

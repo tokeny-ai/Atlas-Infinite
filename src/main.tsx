@@ -458,6 +458,19 @@ function Atlas({ boot }: { boot: Boot }) {
           talk={() => read()}
           reading={reading}
           node={focus}
+          onChecked={
+            boot.model
+              ? (research) => {
+                  const b = latest.current
+                  const item = active(b)
+                  if (b.id !== board.id || item?.id !== focus.id || !item.page) return
+                  change({
+                    ...b,
+                    nodes: { ...b.nodes, [item.id]: { ...item, page: { ...item.page, research } } },
+                  })
+                }
+              : undefined
+          }
           open={(n) => explore(n)}
         />
       )}

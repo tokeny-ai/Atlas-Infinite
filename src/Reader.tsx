@@ -18,6 +18,9 @@ import type { Node, Topic } from './graph'
 import { useDossier, type Media } from './dossier'
 import { ReadingBody } from './ReadingBody'
 import { EnrichBar } from './EnrichBar'
+import { CheckLink, Evidence } from './EvidencePanel'
+import { reportLabel, type Report } from './evidence'
+import { requireReview, ReviewNotice } from './review'
 import './reader.css'
 
 type Props = {
@@ -27,6 +30,7 @@ type Props = {
   reading: boolean
   open: (topic: Topic) => void
   quiet: () => void
+  onChecked?: (report: Report) => void
 }
 function Link({ url, children }: { url: string; children: React.ReactNode }) {
   return (
@@ -112,7 +116,7 @@ function FilmPlayer({ videos, quiet, reading }: { videos: Media[]; quiet: () => 
   )
 }
 
-export function Reader({ node, close, talk, reading, open, quiet }: Props) {
+export function Reader({ node, close, talk, reading, open, quiet, onChecked }: Props) {
   const p = node.page!
   const { images, videos, ref, story, status, retry, clipsReady, canEnrich, revise } = useDossier(node)
   const [credit, source] = useState('')
@@ -120,6 +124,41 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
   const [photo, view] = useState('')
   const [missing, hide] = useState<string[]>([])
   const container = useRef<HTMLElement>(null)
+  const verifyJob = useRef<AbortController | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [message, notify] = useState('')
+  useEffect(() => () => verifyJob.current?.abort(), [])
+  async function recheck() {
+    if (!onChecked || verifyJob.current) return
+    const ac = new AbortController()
+    verifyJob.current = ac
+    setChecking(true)
+    notify('')
+    try {
+      const { title, summary, say, facts } = p
+      const res = await fetch('/api/recheck', {
+        method: 'POST',
+        signal: ac.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, summary, say, facts, question: node.question }),
+      })
+      await requireReview(res)
+      if (!res.ok) throw Error()
+      const report: Report = await res.json()
+      if (ac.signal.aborted) return
+      if (report.state !== 'matched' && p.research?.state === 'matched') {
+        notify('未找到新的可用依据，已保留上次核验。')
+        return
+      }
+      onChecked(report)
+      notify('已更新卡片核验结果')
+    } catch (e) {
+      if (!ac.signal.aborted) notify(e instanceof ReviewNotice ? e.message : '暂时无法核验，请稍后重试。')
+    } finally {
+      verifyJob.current = null
+      if (!ac.signal.aborted) setChecking(false)
+    }
+  }
   const rail = useRef<HTMLDivElement>(null)
   const gallery = images.filter((m) => !missing.includes(m.url))
   const slide = gallery.find((m) => m.url === photo) || gallery[0]
@@ -130,7 +169,9 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
     rail.current?.children[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
   function jump(id: string) {
-    container.current?.querySelector('[data-part="' + id + '"], [data-anchor="' + id + '"]')?.scrollIntoView({
+    const target = container.current?.querySelector('[data-part="' + id + '"], [data-anchor="' + id + '"]')
+    if (target instanceof HTMLDetailsElement) target.open = true
+    target?.scrollIntoView({
       block: 'start',
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
     })
@@ -177,6 +218,9 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
     )
   const timeline = story?.timeline || []
   const chapters = story?.chapters || []
+  const embedded = videos.filter((v) => !v.platform)
+  const external = videos.filter((v) => v.platform)
+  const checks = [story?.research, ...(story?.revisions || [])].flatMap((r) => r?.checks || [])
   const topics = p.related
   const search = 'https://search.bilibili.com/all?keyword=' + encodeURIComponent(p.title + ' 纪录片')
   const caption = (item: Media) =>
@@ -186,6 +230,7 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
     ['film', '影像'],
     ...(timeline.length ? [['events', '时间线']] : []),
     ['story', '深读'],
+    ...(p.research || story?.research ? [['evidence', '核验']] : []),
     ['links', '线索'],
   ]
   return (
@@ -286,6 +331,25 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
                   </div>
                 ))}
               </div>
+              <div className="card-research">
+                {p.research && (
+                  <button className="check-link" onClick={() => jump('evidence')}>
+                    事实核验 · {reportLabel(p.research)}
+                    <ArrowUpRight size={14} />
+                  </button>
+                )}
+                {onChecked && (
+                  <button className="check-link" disabled={checking} onClick={recheck}>
+                    <RefreshCw size={13} className={checking ? 'spinner' : ''} />
+                    {checking ? '正在核验' : p.research ? '重新核验' : '联网核验卡片'}
+                  </button>
+                )}
+              </div>
+              {message && (
+                <div className="proof-note" role="status">
+                  {message}
+                </div>
+              )}
             </div>
           </section>
           <section data-part="film" className="film" data-anchor="film">
@@ -293,9 +357,21 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
               <Film />
               相关影像
             </div>
-            {videos.length ? (
-              <FilmPlayer videos={videos} reading={reading} quiet={quiet} />
-            ) : !clipsReady ? (
+            {external.length > 0 && (
+              <div className="watch-links">
+                {external.map((v) => (
+                  <a key={v.source} href={v.source} onClick={quiet} target="_blank" rel="noopener noreferrer">
+                    <Play size={14} />
+                    <span>{v.label || v.caption}</span>
+                    <small>{v.platform}</small>
+                    <ArrowUpRight size={14} />
+                  </a>
+                ))}
+              </div>
+            )}
+            {embedded.length ? (
+              <FilmPlayer videos={embedded} reading={reading} quiet={quiet} />
+            ) : external.length ? null : !clipsReady ? (
               <div role="status" className="finding">
                 正在检索公开影像…
               </div>
@@ -321,6 +397,10 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
                       <div>
                         <b>{title}</b>
                         <RichText text={detail} topics={topics} open={open} />
+                        <CheckLink
+                          row={checks.find((c) => c.key === 't' + (story?.eventIds?.[i] ?? i))}
+                          jump={jump}
+                        />
                       </div>
                     </li>
                   )
@@ -371,6 +451,7 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
                       {body.split(/\n+/).map((text, j) => (
                         <RichText key={j} text={text} topics={topics} open={open} />
                       ))}
+                      <CheckLink row={checks.find((c) => c.key === 'c' + i)} jump={jump} />
                     </article>
                   )
                 })
@@ -396,6 +477,7 @@ export function Reader({ node, close, talk, reading, open, quiet }: Props) {
             )}
             {status === 'offline' && <small>当前为基础阅读，配置模型后可扩展专题。</small>}
           </section>
+          <Evidence page={p.research} story={story} />
           <section data-part="links" data-anchor="links">
             <div className="section-label">
               <Compass />

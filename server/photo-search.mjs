@@ -289,7 +289,7 @@ export async function searchWebPhotos(query, options = {}) {
     const settled = await Promise.allSettled([
         fetchBaiduCandidates(query, timeoutMs),
         fetchSo360Candidates(query, timeoutMs),
-        fetchWikimediaCandidates(query, timeoutMs),
+        ...(options.hybrid ? [fetchWikimediaCandidates(query, timeoutMs)] : []),
     ]);
     const combined = [];
     for (const s of settled) {
@@ -313,12 +313,13 @@ export function subjectScore(term,title){
  const overview=/除了|合集|大全|等特色|等美食|盘点|\d+种|\d+家|\d+大|、.+、|包含|各种|不只有|制作过程|原材料|食材|教程/.test(title)
  return specific-(overview?65:0)
 }
-async function query(term){
- const found=await searchWebPhotos(term,{orientation:'landscape',minWidth:530,minHeight:270,limit:45,timeoutMs:3100})
+async function query(term,hybrid){
+ const found=await searchWebPhotos(term,{orientation:'landscape',minWidth:530,minHeight:270,limit:45,timeoutMs:3100,hybrid})
  const list=[]
  for(const item of found){
    try{
     const u=new URL(item.imageUrl)
+    if(!hybrid && /(^|\.)(wikimedia\.org|imgix\.net|icdn\.ru)$/.test(u.hostname)) continue
     if(!/^https?:$/.test(u.protocol)||u.port||u.username||u.password||!sources.test(u.hostname))continue
     u.protocol='https:'
     const ref=new URL(item.refererUrl)
@@ -334,17 +335,18 @@ async function query(term){
  }
  return list.sort((a,b)=>b.score-a.score).slice(0,9)
 }
-export function photos(q){
+export function photos(q, hybrid=false){
  const term=String(q||'').trim().replace(/\s+/g,' ')
  if(!/^[\p{L}\p{N} ·-]{2,36}$/u.test(term)||/\d{7}|sk-|地址|电话|密码|住址|邮箱|个人信息/.test(term))return []
- if(cache.get(term)?.until>Date.now())return cache.get(term).pending
+ const key = (hybrid?'mix:':'cn:')+term
+ if(cache.get(key)?.until>Date.now())return cache.get(key).pending
  if(cache.size>45)cache.delete(cache.keys().next().value)
- const pending=query(term).then(items=>{
+ const pending=query(term,hybrid).then(items=>{
    if(items.length)return items
    const plain=term.split(/[ ·]+/).slice(0,2).join(' ')
-   if(plain!==term && plain.length>2)return query(plain)
+   if(plain!==term && plain.length>2)return query(plain,hybrid)
    return []
  }).catch(()=>[])
- cache.set(term,{pending,until:Date.now()+300000})
+ cache.set(key,{pending,until:Date.now()+300000})
  return pending
 }

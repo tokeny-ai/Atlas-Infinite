@@ -1,4 +1,7 @@
-import { generate, reference, searchable, wikiJSON } from './knowledge.mjs'
+import { reference, searchable, wikiJSON, wikiSource } from './knowledge.mjs'
+import { generate } from './model.mjs'
+import { research, guidance, verify, storyUnits, evidenceInput } from './research.mjs'
+import { domesticFilms } from './sources.mjs'
 import { photos } from './photo-search.mjs'
 
 const trim = (s, n) => (typeof s === 'string' ? s.trim().slice(0, n) : '')
@@ -56,25 +59,29 @@ export function articleMedia(items) {
         ]
   return { images: gallery, videos: videos.slice(0, 3) }
 }
-async function article(title, en, signal) {
+async function wikiMedia(title, en, signal) {
   const ref = await reference(title, en)
   let items
   if (ref && !signal.aborted) {
     const lang = ref.url.includes('//zh.') ? 'zh' : 'en'
     const path = encodeURIComponent(ref.title.replaceAll(' ', '_'))
-    const media = await wikiJSON(lang, 'api/rest_v1/page/media-list/' + path, 5500).catch(() => null)
+    const media = await wikiJSON(lang, 'api/rest_v1/page/media-list/' + path, 2000, signal).catch(() => null)
     items = media?.items
   }
-  const { images, videos } = articleMedia(items)
-  if (!images.length && !signal.aborted) {
-    const results = await photos(title)
-    for (const hit of results) {
-      if (!hit.title.includes(title) || images.some((item) => item.url === hit.url)) continue
-      images.push({ url: hit.url, source: hit.source, caption: '网络配图 · ' + hit.title })
-      if (images.length === 5) break
-    }
+  return { ref, ...articleMedia(items) }
+}
+async function article(title, en, signal, hybrid) {
+  const [results, wiki] = await Promise.all([
+    photos(title),
+    hybrid ? wikiMedia(title, en, signal).catch(() => ({})) : {},
+  ])
+  const images = []
+  for (const hit of results) {
+    if (!hit.title.includes(title) || images.some((item) => item.url === hit.url)) continue
+    images.push({ url: hit.url, source: hit.source, caption: '网络配图 · ' + hit.title })
+    if (images.length === 5) break
   }
-  return { ref, images, videos }
+  return { ...wiki, images: [...images, ...(wiki.images || [])].slice(0, 8) }
 }
 
 function cleanTerm(s) {
@@ -253,30 +260,43 @@ function progressive(raw, count) {
   return normalizeStory(out, count)
 }
 
-export async function dossier(config, body, send, signal) {
+export async function dossier(config, body, send, signal, guard) {
   const title = trim(body?.title, 60),
     en = trim(body?.en, 90)
   if (!title) throw Error('Missing subject')
   const allowed = searchable(title) && (!en || searchable(en))
-  const media = allowed ? article(title, en, signal).catch(() => ({})) : Promise.resolve({})
+  const media = allowed ? article(title, en, signal, config.hybrid).catch(() => ({})) : Promise.resolve({})
+  const films =
+    allowed && config.MODEL_API_KEY
+      ? domesticFilms(config, title, signal).catch(() => [])
+      : Promise.resolve([])
   const emit = (event) => {
     if (!signal.aborted) send(event)
   }
   const visuals = media.then(async ({ ref, images = [], videos = [] }) => {
     if (ref || images.length) emit({ kind: 'gallery', images, ref: ref && { name: ref.name, url: ref.url } })
     const subject = { title, en, summary: trim(body.summary, 220) }
-    if (!videos.length && allowed && !signal.aborted) videos = await extraClips(config, subject, signal)
-    else if (videos.length && config.MODEL_API_KEY && !signal.aborted) {
-      const ranked = await curate(config, subject, videos, signal).catch(() => [])
-      if (ranked.length) videos = ranked
+    const pages = (await films).map((video) => ({ ...video, url: video.source }))
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(6500)])
+    if ((videos.length || pages.length) && config.MODEL_API_KEY && !signal.aborted) {
+      videos = await curate(config, subject, [...pages, ...videos], deadline).catch(() => [])
     }
+    if (!videos.length && config.hybrid && allowed && !deadline.aborted)
+      videos = await extraClips(config, subject, deadline)
     emit({ kind: 'clips', videos })
   })
   const feature = async () => {
     if (!config.MODEL_API_KEY) return
-    const { ref, images = [] } = await Promise.race([
+    const question = trim(body.question, 240)
+    const [result, { images = [] }] = await Promise.all([
+      research(
+        config,
+        { subject: title, request: question !== title ? question : '' },
+        signal,
+        wikiSource,
+        guard
+      ),
       media,
-      new Promise((resolve) => setTimeout(() => resolve({}), 4900)),
     ])
     const input = {
       title,
@@ -287,13 +307,11 @@ export async function dossier(config, body, send, signal) {
       related: array(body.related)
         .slice(0, 6)
         .map((t) => trim(t, 40)),
-      excerpt: ref?.extract,
-      photos: images.flatMap((i, index) =>
-        i.caption.startsWith('网络配图') ? [] : [[index + 1, i.caption]]
-      ),
+      ...evidenceInput(result),
+      photos: images.map((i, index) => [index + 1, i.caption]),
     }
     let complete
-    const raw = await generate(config, input, signal, instruction, (partial) => {
+    const raw = await generate(config, input, signal, instruction + '\n' + guidance, (partial) => {
       let story
       try {
         story = progressive(partial, images.length)
@@ -307,6 +325,7 @@ export async function dossier(config, body, send, signal) {
     const final = normalizeStory(raw, images.length)
     const story = complete && complete.chapters.length > final.chapters.length ? complete : final
     if (story.chapters.length < 2) throw Error('Incomplete feature')
+    story.research = await verify(config, result, title, storyUnits(story), signal)
     emit({ kind: 'story', story })
     if (!raw || story.chapters.length < 4) throw Error('Short feature')
   }

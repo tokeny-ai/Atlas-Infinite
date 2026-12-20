@@ -4,7 +4,7 @@ import { parseEnv } from 'node:util'
 import { resolve, extname, sep } from 'node:path'
 import { attachMic, speech } from './voice.mjs'
 import { createModerator, POLICY, ReviewError } from './moderation.mjs'
-import { reviewedStream, questions, thumbnail } from './reviewed-routes.mjs'
+import { reviewedStream, questions, thumbnail, recheck } from './reviewed-routes.mjs'
 import { enrich } from './enrichment.mjs'
 import { sample } from './catalog.mjs'
 
@@ -17,6 +17,9 @@ const config = {
   MODEL_BASE_URL: env.MODEL_BASE_URL || model.MODEL_BASE_URL,
   MODEL_API_KEY: env.MODEL_API_KEY || model.MODEL_API_KEY,
   REVIEW_MODEL_ID: env.REVIEW_MODEL_ID,
+  DEEPSEEK_SEARCH_KEY: env.DEEPSEEK_SEARCH_KEY,
+  QIANFAN_SEARCH_KEY: env.QIANFAN_SEARCH_KEY,
+  hybrid: env.SOURCE_MODE === 'hybrid',
   voice: env.DASHSCOPE_API_KEY || audio.DASHSCOPE_API_KEY || audio.API_KEY,
   TTS_VOICE: env.TTS_VOICE,
 }
@@ -90,7 +93,7 @@ const server = createServer(async (req, res) => {
       if (!title) return end({}, 400)
       const en = (p.get('en') || '').slice(0, 100)
       const hint = pathname === '/api/illustrations' ? (p.get('hint') || '').slice(0, 30) : ''
-      return end(await thumbnail(guard, pathname, { title, en, hint }, ac.signal))
+      return end(await thumbnail(guard, pathname, { title, en, hint }, ac.signal, config))
     }
     if (req.method !== 'POST' || !req.headers['content-type']?.startsWith('application/json'))
       return end({}, 400)
@@ -104,6 +107,7 @@ const server = createServer(async (req, res) => {
       parts.push(piece)
     }
     const body = JSON.parse(Buffer.concat(parts))
+    if (pathname === '/api/recheck') return end(await recheck(config,guard,body,ac.signal))
     if (pathname === '/api/dossier/enrich') return end(await enrich(config, guard, body, ac.signal))
     if (pathname === '/api/review-saved') {
       if (

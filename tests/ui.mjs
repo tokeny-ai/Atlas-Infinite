@@ -225,6 +225,21 @@ try {
               title: '无百科条目测试',
               en: 'Photo test',
               category: '测试',
+              research: {
+                at: Date.now(),
+                state: 'matched',
+                sources: [
+                  { site: 'example.edu.cn', url: 'https://example.edu.cn/source', title: '原始资料' },
+                ],
+                checks: [
+                  {
+                    key: 'summary',
+                    claim: '回退检查',
+                    status: 'single',
+                    links: [{ id: 1, quote: '来自资料的一段文字', against: false }],
+                  },
+                ],
+              },
               summary: '回退检查',
               facts: [],
               sections: [],
@@ -237,6 +252,24 @@ try {
     await page.keyboard.press('Enter')
     await has('无百科条目测试')
     await page.locator('.hero img.ready[src="/space/enceladus.jpg"]').waitFor()
+    await click('阅读详解')
+    await click('核验')
+    await page.locator('.proof-group summary').first().click()
+    assert.equal(
+      await page.locator('.proof-group .excerpt').getAttribute('href'),
+      'https://example.edu.cn/source'
+    )
+    assert.ok(await page.locator('.reader').evaluate((el) => el.scrollWidth <= el.clientWidth))
+    if (await page.getByRole('button', { name: '重新核验' }).count()) {
+      await page.route('**/api/recheck', (route) =>
+        route.fulfill({ json: { state: 'unavailable', sources: [], checks: [] } })
+      )
+      await click('重新核验')
+      await page.getByText('未找到新的可用依据，已保留上次核验。').waitFor()
+      assert.equal(await page.locator('.proof-group .excerpt').count(), 1)
+      await page.unroute('**/api/recheck')
+    }
+    await click('关闭')
     await page.unroute('**/api/explore')
     // An old board can request questions without replacing its original article.
     if (await page.getByRole('button', { name: '生成追问' }).count()) {
